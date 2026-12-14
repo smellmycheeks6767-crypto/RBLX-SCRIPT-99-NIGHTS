@@ -2,12 +2,13 @@
 
 -- CART3R VOID HUB
 -- 99 NIGHTS IN THE FOREST
--- Client-side features only. No fake server-action buttons.
+-- Rebuilt with verified game paths and real callbacks.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 
 local LP = Players.LocalPlayer
@@ -28,23 +29,28 @@ local S = {
     RemoveSky = false,
     Coordinates = false,
     RangeCircle = false,
+    AutoChop = false,
+    KillAura = false,
 
     WalkSpeed = 24,
     FlySpeed = 55,
     FOV = 70,
     Range = 60,
-    HipHeight = 0
+    ChopRange = 100,
+    KillRange = 25,
+    MaxBring = 100
 }
 
 local connections = {}
 local highlights = {}
 local originalCollision = {}
-local originalSky = {}
-local vertical = 0
+local removedSkies = {}
+local circle
 local flyVelocity
 local flyGyro
-local circle
+local vertical = 0
 local stopped = false
+local lastESP = 0
 
 local originalLighting = {
     Brightness = Lighting.Brightness,
@@ -54,12 +60,6 @@ local originalLighting = {
     Ambient = Lighting.Ambient,
     OutdoorAmbient = Lighting.OutdoorAmbient
 }
-
-for _, obj in ipairs(Lighting:GetChildren()) do
-    if obj:IsA("Sky") then
-        table.insert(originalSky, obj:Clone())
-    end
-end
 
 local function char()
     return LP.Character
@@ -75,15 +75,91 @@ local function root()
     return c and c:FindFirstChild("HumanoidRootPart")
 end
 
-local function notify(message)
+local function notify(msg)
     pcall(function()
         StarterGui:SetCore("SendNotification", {
             Title = "CART3R VOID HUB",
-            Text = tostring(message),
+            Text = tostring(msg),
             Duration = 3
         })
     end)
 end
+
+local function getFolders()
+    local map = workspace:FindFirstChild("Map")
+    return
+        map and map:FindFirstChild("Foliage"),
+        workspace:FindFirstChild("Items"),
+        map
+end
+
+local function getWeapon()
+    local inventory = LP:FindFirstChild("Inventory")
+    local character = char()
+
+    local names = {
+        "Old Axe",
+        "Good Axe",
+        "Strong Axe",
+        "Chainsaw"
+    }
+
+    for _, name in ipairs(names) do
+        local tool = inventory and inventory:FindFirstChild(name)
+        if tool then return tool end
+
+        tool = character and character:FindFirstChild(name)
+        if tool then return tool end
+    end
+
+    return nil
+end
+
+local function getDamageRemote()
+    local folder = ReplicatedStorage:FindFirstChild("RemoteEvents")
+    if not folder then return nil end
+
+    local remote = folder:FindFirstChild("ToolDamageObject")
+
+    if remote and remote:IsA("RemoteFunction") then
+        return remote
+    end
+
+    return nil
+end
+
+local function damageTarget(target)
+    local r = root()
+    local weapon = getWeapon()
+    local remote = getDamageRemote()
+
+    if not r or not weapon or not remote then
+        return false
+    end
+
+    if not target or not target.Parent then
+        return false
+    end
+
+    local part = target.PrimaryPart
+        or target:FindFirstChildWhichIsA("BasePart", true)
+
+    if not part then return false end
+
+    local distance = (part.Position - r.Position).Magnitude
+
+    if distance > math.max(S.ChopRange, S.KillRange) then
+        return false
+    end
+
+    local success = pcall(function()
+        remote:InvokeServer(target, weapon, 999, r.CFrame)
+    end)
+
+    return success
+end
+
+-- GUI
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "CART3R_VOID_HUB"
@@ -91,8 +167,8 @@ gui.ResetOnSpawn = false
 gui.Parent = PG
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(340, 440)
-main.Position = UDim2.new(0.5, -170, 0.5, -220)
+main.Size = UDim2.fromOffset(340, 450)
+main.Position = UDim2.new(0.5, -170, 0.5, -225)
 main.BackgroundColor3 = Color3.fromRGB(17, 22, 19)
 main.BorderSizePixel = 0
 main.Active = true
@@ -101,12 +177,12 @@ main.Parent = gui
 
 Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
 
-local outline = Instance.new("UIStroke", main)
-outline.Color = Color3.fromRGB(65, 190, 105)
-outline.Thickness = 1.5
+local stroke = Instance.new("UIStroke", main)
+stroke.Color = Color3.fromRGB(65, 190, 105)
+stroke.Thickness = 1.5
 
 local header = Instance.new("TextLabel")
-header.Size = UDim2.new(1, -50, 0, 42)
+header.Size = UDim2.new(1, -55, 0, 42)
 header.Position = UDim2.fromOffset(12, 0)
 header.BackgroundTransparency = 1
 header.Text = "CART3R VOID HUB"
@@ -125,6 +201,7 @@ close.Font = Enum.Font.GothamBold
 close.TextColor3 = Color3.new(1, 1, 1)
 close.BackgroundColor3 = Color3.fromRGB(130, 45, 45)
 close.Parent = main
+
 Instance.new("UICorner", close).CornerRadius = UDim.new(0, 7)
 
 local tabBar = Instance.new("ScrollingFrame")
@@ -134,7 +211,6 @@ tabBar.BackgroundTransparency = 1
 tabBar.BorderSizePixel = 0
 tabBar.ScrollBarThickness = 2
 tabBar.ScrollingDirection = Enum.ScrollingDirection.X
-tabBar.CanvasSize = UDim2.new()
 tabBar.Parent = main
 
 local tabLayout = Instance.new("UIListLayout")
@@ -187,17 +263,14 @@ local function makePage(name)
     Instance.new("UICorner", tab).CornerRadius = UDim.new(0, 7)
 
     tab.Activated:Connect(function()
-        if activePage then
-            activePage.Visible = false
-        end
+        if activePage then activePage.Visible = false end
 
         activePage = page
         page.Visible = true
 
-        for _, button in ipairs(tabBar:GetChildren()) do
-            if button:IsA("TextButton") then
-                button.BackgroundColor3 =
-                    button == tab
+        for _, b in ipairs(tabBar:GetChildren()) do
+            if b:IsA("TextButton") then
+                b.BackgroundColor3 = b == tab
                     and Color3.fromRGB(55, 130, 78)
                     or Color3.fromRGB(38, 55, 43)
             end
@@ -228,7 +301,7 @@ local function button(page, name, callback)
     local b = Instance.new("TextButton")
     b.Size = UDim2.new(1, -4, 0, 35)
     b.BackgroundColor3 = Color3.fromRGB(39, 50, 42)
-    b.TextColor3 = Color3.fromRGB(245, 245, 245)
+    b.TextColor3 = Color3.new(1, 1, 1)
     b.Font = Enum.Font.GothamSemibold
     b.TextSize = 11
     b.Text = name
@@ -259,10 +332,7 @@ local function toggle(page, name, key, callback)
     b = button(page, name, function()
         S[key] = not S[key]
 
-        if callback then
-            callback(S[key])
-        end
-
+        if callback then callback(S[key]) end
         refresh()
     end)
 
@@ -278,7 +348,7 @@ local function cycle(page, name, key, step, minimum, maximum)
     end
 
     b = button(page, name, function()
-        S[key] = S[key] + step
+        S[key] += step
 
         if S[key] > maximum then
             S[key] = minimum
@@ -289,9 +359,7 @@ local function cycle(page, name, key, step, minimum, maximum)
         if key == "WalkSpeed" and S.Speed then
             local h = hum()
             if h then h.WalkSpeed = S.WalkSpeed end
-        end
-
-        if key == "FOV" then
+        elseif key == "FOV" then
             local camera = workspace.CurrentCamera
             if camera then camera.FieldOfView = S.FOV end
         end
@@ -300,18 +368,10 @@ local function cycle(page, name, key, step, minimum, maximum)
     refresh()
 end
 
-local function getFolders()
-    local map = workspace:FindFirstChild("Map")
-    return
-        map and map:FindFirstChild("Foliage"),
-        workspace:FindFirstChild("Items"),
-        map
-end
+-- TELEPORTS
 
 local function getPart(obj)
-    if obj:IsA("BasePart") then
-        return obj
-    end
+    if obj:IsA("BasePart") then return obj end
 
     if obj:IsA("Model") then
         return obj.PrimaryPart
@@ -323,19 +383,40 @@ end
 
 local function teleportTo(obj)
     local r = root()
-    local target = getPart(obj)
+    local part = obj and getPart(obj)
 
-    if r and target then
-        r.CFrame = target.CFrame + Vector3.new(0, 5, 0)
+    if r and part then
+        r.CFrame = part.CFrame + Vector3.new(0, 5, 0)
         return true
     end
 
     return false
 end
 
-local function nearestObject(container, filter)
+local function teleportCamp()
+    local _, _, map = getFolders()
+
+    if not map then
+        notify("Map not found")
+        return
+    end
+
+    local camp = map:FindFirstChild("Campground", true)
+    local fire = camp and camp:FindFirstChild("MainFire", true)
+
+    if fire and teleportTo(fire) then return end
+
+    for _, name in ipairs({"Camp", "Campfire", "MainCamp"}) do
+        local obj = map:FindFirstChild(name, true)
+        if obj and teleportTo(obj) then return end
+    end
+
+    notify("Campfire not found")
+end
+
+local function nearest(container, filter)
     local r = root()
-    if not r or not container then return nil end
+    if not container or not r then return nil end
 
     local best
     local bestDistance = math.huge
@@ -358,25 +439,6 @@ local function nearestObject(container, filter)
     return best
 end
 
-local function teleportCamp()
-    local _, _, map = getFolders()
-
-    if not map then
-        notify("Map folder not found")
-        return
-    end
-
-    for _, name in ipairs({"Camp", "Campfire", "MainCamp"}) do
-        local target = map:FindFirstChild(name, true)
-
-        if target and teleportTo(target) then
-            return
-        end
-    end
-
-    notify("Camp landmark not found")
-end
-
 -- ESP
 
 local function addHighlight(obj, color)
@@ -394,7 +456,7 @@ local function addHighlight(obj, color)
     highlights[obj] = h
 end
 
-local function clearHighlights()
+local function clearESP()
     for obj, h in pairs(highlights) do
         if h then h:Destroy() end
         highlights[obj] = nil
@@ -417,96 +479,177 @@ local function refreshESP()
     end
 
     for obj, h in pairs(highlights) do
-        local keep = obj and obj:IsDescendantOf(workspace)
-
-        if not keep or (not S.TreeESP and not S.ItemESP) then
+        if not obj or not obj:IsDescendantOf(workspace)
+            or (not S.TreeESP and not S.ItemESP) then
             h:Destroy()
             highlights[obj] = nil
         end
     end
 end
 
--- FLY CONTROLS
+-- BRING ITEMS
+-- Uses the item names and PrimaryPart structure found in the
+-- public reference script. Client-side movement is not proof
+-- that the server will accept the pickup.
 
-local flyPad = Instance.new("Frame")
-flyPad.Size = UDim2.fromOffset(120, 120)
-flyPad.Position = UDim2.new(1, -135, 1, -155)
-flyPad.BackgroundColor3 = Color3.fromRGB(25, 45, 32)
-flyPad.BackgroundTransparency = 0.15
-flyPad.Visible = false
-flyPad.Parent = gui
+local ItemGroups = {
+    Fuel = {
+        "Log", "Fuel Canister", "Coal", "Oil Barrel"
+    },
 
-Instance.new("UICorner", flyPad).CornerRadius = UDim.new(1, 0)
+    Logs = {
+        "Log"
+    },
 
-local function flyButton(name, position)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.fromOffset(50, 42)
-    b.Position = position
-    b.Text = name
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.Font = Enum.Font.GothamBold
-    b.TextSize = 11
-    b.BackgroundColor3 = Color3.fromRGB(50, 100, 65)
-    b.Parent = flyPad
+    Food = {
+        "Cake", "Carrot", "Morsel", "Meat? Sandwich"
+    },
 
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-    return b
-end
+    Healing = {
+        "Bandage", "MedKit"
+    },
 
-local flyUp = flyButton("UP", UDim2.new(0.5, -25, 0, 5))
-local flyDown = flyButton("DOWN", UDim2.new(0.5, -25, 1, -47))
+    Gears = {
+        "Bolt"
+    },
 
-flyUp.MouseButton1Down:Connect(function()
-    vertical = 1
-end)
+    Guns = {
+        "Rifle", "Revolver", "Rifle Ammo", "Revolver Ammo"
+    },
 
-flyUp.MouseButton1Up:Connect(function()
-    vertical = 0
-end)
+    Scraps = {
+        "Tyre", "Sheet Metal", "Broken Fan", "Bolt",
+        "Old Radio", "UFO Junk", "UFO Scrap",
+        "Broken Microwave"
+    },
 
-flyDown.MouseButton1Down:Connect(function()
-    vertical = -1
-end)
+    Others = {
+        "Seed Box", "Coin Stack", "Chair",
+        "Leather Body", "Iron Body"
+    }
+}
 
-flyDown.MouseButton1Up:Connect(function()
-    vertical = 0
-end)
+local function bringItems(names)
+    local items = workspace:FindFirstChild("Items")
+    local r = root()
 
-local function stopFly()
-    if flyVelocity then
-        flyVelocity:Destroy()
-        flyVelocity = nil
+    if not items or not r then
+        notify("Items folder or character missing")
+        return
     end
 
-    if flyGyro then
-        flyGyro:Destroy()
-        flyGyro = nil
+    local wanted = {}
+    for _, name in ipairs(names) do
+        wanted[name] = true
     end
 
-    flyPad.Visible = false
-    vertical = 0
+    local moved = 0
+
+    for _, obj in ipairs(items:GetChildren()) do
+        if moved >= S.MaxBring then break end
+
+        if wanted[obj.Name]
+            and obj:IsA("Model")
+            and obj.PrimaryPart then
+
+            local offset = CFrame.new(
+                math.random(-5, 5),
+                0,
+                math.random(-5, 5)
+            )
+
+            local ok = pcall(function()
+                obj.PrimaryPart.CFrame = r.CFrame * offset
+            end)
+
+            if ok then
+                moved += 1
+            end
+
+            task.wait(0.03)
+        end
+    end
+
+    notify("Moved " .. moved .. " matching models locally")
 end
 
-local function startFly()
+-- AUTO CHOP
+
+local TreeNames = {
+    ["Small Tree"] = true,
+    ["TreeBig1"] = true,
+    ["TreeBig2"] = true
+}
+
+local function chopTrees()
+    local foliage, _, map = getFolders()
+    local landmarks = map and map:FindFirstChild("Landmarks")
+
     local r = root()
     if not r then return end
 
-    stopFly()
+    if not getWeapon() then
+        return
+    end
 
-    flyVelocity = Instance.new("BodyVelocity")
-    flyVelocity.Name = "CART3R_FlyVelocity"
-    flyVelocity.MaxForce = Vector3.new(1e6, 1e6, 1e6)
-    flyVelocity.Velocity = Vector3.zero
-    flyVelocity.Parent = r
+    local folders = {foliage, landmarks}
 
-    flyGyro = Instance.new("BodyGyro")
-    flyGyro.Name = "CART3R_FlyGyro"
-    flyGyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
-    flyGyro.P = 1e4
-    flyGyro.CFrame = r.CFrame
-    flyGyro.Parent = r
+    for _, folder in ipairs(folders) do
+        if folder then
+            for _, tree in ipairs(folder:GetChildren()) do
+                if not S.AutoChop then return end
 
-    flyPad.Visible = true
+                if tree:IsA("Model")
+                    and TreeNames[tree.Name]
+                    and tree.PrimaryPart then
+
+                    local distance =
+                        (tree.PrimaryPart.Position - r.Position).Magnitude
+
+                    if distance <= S.ChopRange then
+                        damageTarget(tree)
+                        task.wait(0.12)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- KILL AURA
+
+local FriendlyNames = {
+    ["Lost Child"] = true,
+    ["Lost Child2"] = true,
+    ["Lost Child3"] = true,
+    ["Lost Child4"] = true,
+    ["Pelt Trader"] = true
+}
+
+local function killAura()
+    local characters = workspace:FindFirstChild("Characters")
+    local r = root()
+
+    if not characters or not r or not getWeapon() then
+        return
+    end
+
+    for _, target in ipairs(characters:GetChildren()) do
+        if not S.KillAura then return end
+
+        if target:IsA("Model")
+            and target.PrimaryPart
+            and not FriendlyNames[target.Name] then
+
+            local distance =
+                (target.PrimaryPart.Position - r.Position).Magnitude
+
+            if distance <= S.KillRange then
+                damageTarget(target)
+                task.wait(0.1)
+            end
+        end
+    end
 end
 
 -- RANGE CIRCLE
@@ -540,11 +683,103 @@ local function updateCircle()
     circle.CFrame = r.CFrame * CFrame.Angles(0, 0, math.rad(90))
 end
 
+-- FLY
+
+local flyPad = Instance.new("Frame")
+flyPad.Size = UDim2.fromOffset(120, 120)
+flyPad.Position = UDim2.new(1, -135, 1, -155)
+flyPad.BackgroundColor3 = Color3.fromRGB(25, 45, 32)
+flyPad.BackgroundTransparency = 0.15
+flyPad.Visible = false
+flyPad.Parent = gui
+
+Instance.new("UICorner", flyPad).CornerRadius = UDim.new(1, 0)
+
+local function flyButton(name, position)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(50, 42)
+    b.Position = position
+    b.Text = name
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 11
+    b.BackgroundColor3 = Color3.fromRGB(50, 100, 65)
+    b.Parent = flyPad
+
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    return b
+end
+
+local flyUp = flyButton("UP", UDim2.new(0.5, -25, 0, 5))
+local flyDown = flyButton("DOWN", UDim2.new(0.5, -25, 1, -47))
+
+flyUp.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        vertical = 1
+    end
+end)
+
+flyUp.InputEnded:Connect(function()
+    vertical = 0
+end)
+
+flyDown.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        vertical = -1
+    end
+end)
+
+flyDown.InputEnded:Connect(function()
+    vertical = 0
+end)
+
+local function stopFly()
+    if flyVelocity then
+        flyVelocity:Destroy()
+        flyVelocity = nil
+    end
+
+    if flyGyro then
+        flyGyro:Destroy()
+        flyGyro = nil
+    end
+
+    local h = hum()
+    if h then h.PlatformStand = false end
+
+    flyPad.Visible = false
+    vertical = 0
+end
+
+local function startFly()
+    local r = root()
+    if not r then return end
+
+    stopFly()
+
+    flyVelocity = Instance.new("BodyVelocity")
+    flyVelocity.Name = "CART3R_FlyVelocity"
+    flyVelocity.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+    flyVelocity.Velocity = Vector3.zero
+    flyVelocity.Parent = r
+
+    flyGyro = Instance.new("BodyGyro")
+    flyGyro.Name = "CART3R_FlyGyro"
+    flyGyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
+    flyGyro.P = 1e4
+    flyGyro.Parent = r
+
+    flyPad.Visible = true
+end
+
 -- TABS
 
 local Fun = makePage("Fun")
 local Main = makePage("Main")
 local Auto = makePage("Auto")
+local Bring = makePage("Bring Stuff")
 local Misc = makePage("Misc")
 local Local = makePage("Local Player")
 
@@ -552,13 +787,12 @@ local Local = makePage("Local Player")
 
 section(Fun, "TELEPORTS")
 
-button(Fun, "Teleport to Camp", teleportCamp)
+button(Fun, "Teleport to Campfire", teleportCamp)
 
 button(Fun, "Teleport to Nearest Tree", function()
     local foliage = getFolders()
-
-    local target = foliage and nearestObject(foliage, function(obj)
-        return obj:IsA("Model")
+    local target = foliage and nearest(foliage, function(obj)
+        return obj:IsA("Model") and TreeNames[obj.Name]
     end)
 
     if target then
@@ -571,7 +805,7 @@ end)
 button(Fun, "Teleport to Nearest Chest", function()
     local _, _, map = getFolders()
 
-    local target = map and nearestObject(map, function(obj)
+    local target = map and nearest(map, function(obj)
         return obj:IsA("Model")
             and string.find(string.lower(obj.Name), "chest")
     end)
@@ -585,11 +819,7 @@ end)
 
 button(Fun, "Reveal Hidden Map Parts", function()
     local _, _, map = getFolders()
-
-    if not map then
-        notify("Map not found")
-        return
-    end
+    if not map then return end
 
     local count = 0
 
@@ -600,50 +830,103 @@ button(Fun, "Reveal Hidden Map Parts", function()
         end
     end
 
-    notify("Revealed " .. count .. " local parts")
+    notify("Revealed " .. count .. " hidden parts locally")
 end)
 
 -- MAIN
 
-section(Main, "VISUAL RANGE")
+section(Main, "COMBAT")
+
+toggle(Main, "Kill Aura", "KillAura")
+
+cycle(Main, "Kill Aura Range", "KillRange", 10, 10, 300)
+
+section(Main, "RANGE VISUAL")
 
 toggle(Main, "Range Circle", "RangeCircle", function(on)
     if not on then removeCircle() end
 end)
 
-cycle(Main, "Range", "Range", 20, 20, 300)
+cycle(Main, "Circle Range", "Range", 20, 20, 300)
 
 section(Main, "CHARACTER")
 
 button(Main, "Hip Height +1", function()
     local h = hum()
-    if h then
-        h.HipHeight += 1
-        S.HipHeight = h.HipHeight
-    end
+    if h then h.HipHeight += 1 end
 end)
 
 button(Main, "Reset Hip Height", function()
     local h = hum()
-    if h then
-        h.HipHeight = 0
-        S.HipHeight = 0
-    end
+    if h then h.HipHeight = 0 end
 end)
 
 -- AUTO
 
-section(Auto, "VISUAL AUTOMATION")
+section(Auto, "TREE FARM")
 
-toggle(Auto, "Tree ESP", "TreeESP", function()
-    refreshESP()
-end)
+toggle(Auto, "Auto Chop Trees", "AutoChop")
 
-toggle(Auto, "Item ESP", "ItemESP", function()
-    refreshESP()
-end)
+cycle(Auto, "Chop Range", "ChopRange", 25, 25, 500)
+
+toggle(Auto, "Tree ESP", "TreeESP")
+
+toggle(Auto, "Item ESP", "ItemESP")
 
 button(Auto, "Refresh ESP", refreshESP)
+
+-- BRING STUFF
+
+section(Bring, "ITEM CATEGORIES")
+
+button(Bring, "Bring All Items", function()
+    local items = workspace:FindFirstChild("Items")
+    local names = {}
+
+    if items then
+        for _, obj in ipairs(items:GetChildren()) do
+            if obj:IsA("Model") then
+                table.insert(names, obj.Name)
+            end
+        end
+    end
+
+    bringItems(names)
+end)
+
+button(Bring, "Bring Fuel", function()
+    bringItems(ItemGroups.Fuel)
+end)
+
+button(Bring, "Bring Logs", function()
+    bringItems(ItemGroups.Logs)
+end)
+
+button(Bring, "Bring Food", function()
+    bringItems(ItemGroups.Food)
+end)
+
+button(Bring, "Bring Healing", function()
+    bringItems(ItemGroups.Healing)
+end)
+
+button(Bring, "Bring Gears", function()
+    bringItems(ItemGroups.Gears)
+end)
+
+button(Bring, "Bring Guns & Ammo", function()
+    bringItems(ItemGroups.Guns)
+end)
+
+button(Bring, "Bring Scraps", function()
+    bringItems(ItemGroups.Scraps)
+end)
+
+button(Bring, "Bring Others", function()
+    bringItems(ItemGroups.Others)
+end)
+
+cycle(Bring, "Maximum Items", "MaxBring", 25, 25, 500)
 
 -- MISC
 
@@ -681,15 +964,22 @@ end)
 
 toggle(Misc, "Remove Sky", "RemoveSky", function(on)
     if on then
+        table.clear(removedSkies)
+
         for _, obj in ipairs(Lighting:GetChildren()) do
             if obj:IsA("Sky") then
+                table.insert(removedSkies, obj)
                 obj.Parent = nil
             end
         end
     else
-        for _, sky in ipairs(originalSky) do
-            sky:Clone().Parent = Lighting
+        for _, sky in ipairs(removedSkies) do
+            if sky then
+                sky.Parent = Lighting
+            end
         end
+
+        table.clear(removedSkies)
     end
 end)
 
@@ -700,11 +990,7 @@ toggle(Misc, "Show Coordinates", "Coordinates")
 section(Local, "MOVEMENT")
 
 toggle(Local, "Fly", "Fly", function(on)
-    if on then
-        startFly()
-    else
-        stopFly()
-    end
+    if on then startFly() else stopFly() end
 end)
 
 toggle(Local, "Speed", "Speed", function(on)
@@ -715,8 +1001,10 @@ toggle(Local, "Speed", "Speed", function(on)
 end)
 
 cycle(Local, "Walk Speed", "WalkSpeed", 5, 16, 100)
+
 cycle(Local, "Fly Speed", "FlySpeed", 10, 20, 150)
-cycle(Local, "FOV", "FOV", 10, 50, 120)
+
+cycle(Local, "Field of View", "FOV", 10, 50, 120)
 
 button(Local, "Reset FOV", function()
     S.FOV = 70
@@ -739,9 +1027,7 @@ toggle(Local, "Infinite Jump", "InfiniteJump")
 
 button(Local, "Teleport to Camp", teleportCamp)
 
--- STOP ALL
-
-button(Local, "STOP ALL LOCAL FEATURES", function()
+button(Local, "STOP ALL", function()
     S.Fly = false
     S.Speed = false
     S.Noclip = false
@@ -749,6 +1035,8 @@ button(Local, "STOP ALL LOCAL FEATURES", function()
     S.TreeESP = false
     S.ItemESP = false
     S.RangeCircle = false
+    S.AutoChop = false
+    S.KillAura = false
     S.Fullbright = false
     S.RemoveFog = false
     S.RemoveSky = false
@@ -756,7 +1044,7 @@ button(Local, "STOP ALL LOCAL FEATURES", function()
 
     stopFly()
     removeCircle()
-    clearHighlights()
+    clearESP()
 
     for part, original in pairs(originalCollision) do
         if part and part.Parent then
@@ -776,10 +1064,16 @@ button(Local, "STOP ALL LOCAL FEATURES", function()
         Lighting[k] = v
     end
 
-    notify("Local features stopped")
+    for _, sky in ipairs(removedSkies) do
+        if sky then sky.Parent = Lighting end
+    end
+
+    table.clear(removedSkies)
+
+    notify("All hub features stopped")
 end)
 
--- REOPEN BUTTON
+-- REOPEN
 
 local reopen = Instance.new("TextButton")
 reopen.Size = UDim2.fromOffset(112, 36)
@@ -816,41 +1110,6 @@ connections.heartbeat = RunService.Heartbeat:Connect(function()
         h.WalkSpeed = S.WalkSpeed
     end
 
-    if S.Fly and r and flyVelocity and flyGyro then
-        local camera = workspace.CurrentCamera
-        local direction = Vector3.zero
-
-        if UIS:IsKeyDown(Enum.KeyCode.W) then
-            direction += camera.CFrame.LookVector
-        end
-
-        if UIS:IsKeyDown(Enum.KeyCode.S) then
-            direction -= camera.CFrame.LookVector
-        end
-
-        if UIS:IsKeyDown(Enum.KeyCode.A) then
-            direction -= camera.CFrame.RightVector
-        end
-
-        if UIS:IsKeyDown(Enum.KeyCode.D) then
-            direction += camera.CFrame.RightVector
-        end
-
-        direction += Vector3.new(0, vertical, 0)
-
-        -- Touch movement uses the mobile thumbstick.
-        if h and h.MoveDirection.Magnitude > 0 then
-            direction += h.MoveDirection
-        end
-
-        flyVelocity.Velocity =
-            direction.Magnitude > 0
-            and direction.Unit * S.FlySpeed
-            or Vector3.zero
-
-        flyGyro.CFrame = camera.CFrame
-    end
-
     if S.Noclip and char() then
         for _, part in ipairs(char():GetDescendants()) do
             if part:IsA("BasePart") then
@@ -863,12 +1122,26 @@ connections.heartbeat = RunService.Heartbeat:Connect(function()
         end
     end
 
-    if S.RangeCircle then
-        updateCircle()
+    if S.Fly and r and flyVelocity and flyGyro then
+        local camera = workspace.CurrentCamera
+        local direction = Vector3.zero
+
+        if h and h.MoveDirection.Magnitude > 0 then
+            direction += h.MoveDirection
+        end
+
+        direction += Vector3.new(0, vertical, 0)
+
+        flyVelocity.Velocity =
+            direction.Magnitude > 0
+            and direction.Unit * S.FlySpeed
+            or Vector3.zero
+
+        flyGyro.CFrame = camera.CFrame
     end
 
-    if S.TreeESP or S.ItemESP then
-        refreshESP()
+    if S.RangeCircle then
+        updateCircle()
     end
 
     if S.Coordinates and r then
@@ -880,6 +1153,27 @@ connections.heartbeat = RunService.Heartbeat:Connect(function()
         )
     else
         header.Text = "CART3R VOID HUB"
+    end
+end)
+
+connections.automation = task.spawn(function()
+    while not stopped do
+        if S.AutoChop then
+            pcall(chopTrees)
+        end
+
+        if S.KillAura then
+            pcall(killAura)
+        end
+
+        if S.TreeESP or S.ItemESP then
+            if os.clock() - lastESP >= 0.5 then
+                lastESP = os.clock()
+                pcall(refreshESP)
+            end
+        end
+
+        task.wait(0.15)
     end
 end)
 
@@ -895,9 +1189,7 @@ end)
 connections.character = LP.CharacterAdded:Connect(function()
     task.wait(1)
 
-    if S.Fly then
-        startFly()
-    end
+    if S.Fly then startFly() end
 
     if S.Speed then
         local h = hum()
@@ -909,14 +1201,16 @@ gui.Destroying:Connect(function()
     stopped = true
 
     for _, connection in pairs(connections) do
-        pcall(function()
-            connection:Disconnect()
-        end)
+        if typeof(connection) == "RBXScriptConnection" then
+            pcall(function()
+                connection:Disconnect()
+            end)
+        end
     end
 
     stopFly()
     removeCircle()
-    clearHighlights()
+    clearESP()
 
     for part, original in pairs(originalCollision) do
         if part and part.Parent then
@@ -928,6 +1222,10 @@ gui.Destroying:Connect(function()
         pcall(function()
             Lighting[k] = v
         end)
+    end
+
+    for _, sky in ipairs(removedSkies) do
+        if sky then sky.Parent = Lighting end
     end
 end)
 
