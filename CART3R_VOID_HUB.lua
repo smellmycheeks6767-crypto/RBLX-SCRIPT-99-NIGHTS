@@ -1,685 +1,934 @@
 
 
 -- CART3R VOID HUB
--- Original interface rebuild
--- LocalScript / client-side UI
-
-if game:GetService("Players").LocalPlayer == nil then return end
+-- 99 NIGHTS IN THE FOREST
+-- Client-side features only. No fake server-action buttons.
 
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
+local StarterGui = game:GetService("StarterGui")
 
-local Player = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
 
-local GUI = Instance.new("ScreenGui")
-GUI.Name = "CART3R_VOID_HUB"
-GUI.ResetOnSpawn = false
-GUI.IgnoreGuiInset = true
-GUI.Parent = Player:WaitForChild("PlayerGui")
+local old = PG:FindFirstChild("CART3R_VOID_HUB")
+if old then old:Destroy() end
 
-local State = {
+local S = {
     Fly = false,
+    Speed = false,
     Noclip = false,
     InfiniteJump = false,
+    TreeESP = false,
+    ItemESP = false,
     Fullbright = false,
     RemoveFog = false,
     RemoveSky = false,
     Coordinates = false,
-    ESP = false,
-    Speed = 24,
-    FlySpeed = 45,
+    RangeCircle = false,
+
+    WalkSpeed = 24,
+    FlySpeed = 55,
     FOV = 70,
-    HipHeight = 0,
-    Range = 60
+    Range = 60,
+    HipHeight = 0
 }
 
-local Original = {
-    FogStart = Lighting.FogStart,
-    FogEnd = Lighting.FogEnd,
+local connections = {}
+local highlights = {}
+local originalCollision = {}
+local originalSky = {}
+local vertical = 0
+local flyVelocity
+local flyGyro
+local circle
+local stopped = false
+
+local originalLighting = {
     Brightness = Lighting.Brightness,
     ClockTime = Lighting.ClockTime,
+    FogEnd = Lighting.FogEnd,
+    FogStart = Lighting.FogStart,
     Ambient = Lighting.Ambient,
-    FOV = Camera.FieldOfView
+    OutdoorAmbient = Lighting.OutdoorAmbient
 }
 
-local Colors = {
-    Background = Color3.fromRGB(15, 19, 17),
-    Panel = Color3.fromRGB(25, 32, 28),
-    Green = Color3.fromRGB(45, 160, 95),
-    Amber = Color3.fromRGB(170, 115, 40),
-    White = Color3.fromRGB(240, 245, 240),
-    Muted = Color3.fromRGB(155, 165, 155)
-}
-
-local function make(class, props, parent)
-    local obj = Instance.new(class)
-    for k,v in pairs(props or {}) do
-        obj[k] = v
+for _, obj in ipairs(Lighting:GetChildren()) do
+    if obj:IsA("Sky") then
+        table.insert(originalSky, obj:Clone())
     end
-    obj.Parent = parent
-    return obj
 end
 
-local Main = make("Frame", {
-    Size = UDim2.fromOffset(570, 440),
-    Position = UDim2.new(0.5, -285, 0.5, -220),
-    BackgroundColor3 = Colors.Background,
-    BorderSizePixel = 0
-}, GUI)
-
-make("UICorner", {CornerRadius = UDim.new(0, 12)}, Main)
-
-local Top = make("Frame", {
-    Size = UDim2.new(1, 0, 0, 48),
-    BackgroundColor3 = Colors.Panel,
-    BorderSizePixel = 0
-}, Main)
-
-make("UICorner", {CornerRadius = UDim.new(0, 12)}, Top)
-
-make("TextLabel", {
-    Size = UDim2.new(1, -60, 1, 0),
-    Position = UDim2.fromOffset(15, 0),
-    BackgroundTransparency = 1,
-    Text = "CART3R VOID HUB",
-    TextColor3 = Colors.White,
-    TextSize = 18,
-    Font = Enum.Font.GothamBold,
-    TextXAlignment = Enum.TextXAlignment.Left
-}, Top)
-
-local Close = make("TextButton", {
-    Size = UDim2.fromOffset(38, 32),
-    Position = UDim2.new(1, -45, 0, 8),
-    BackgroundColor3 = Color3.fromRGB(130, 45, 45),
-    Text = "X",
-    TextColor3 = Colors.White,
-    Font = Enum.Font.GothamBold,
-    TextSize = 16
-}, Top)
-
-make("UICorner", {CornerRadius = UDim.new(0, 7)}, Close)
-
-local Sidebar = make("ScrollingFrame", {
-    Size = UDim2.new(0, 145, 1, -60),
-    Position = UDim2.fromOffset(8, 55),
-    BackgroundColor3 = Colors.Panel,
-    BorderSizePixel = 0,
-    ScrollBarThickness = 3,
-    CanvasSize = UDim2.new()
-}, Main)
-
-make("UICorner", {CornerRadius = UDim.new(0, 8)}, Sidebar)
-
-local SideLayout = make("UIListLayout", {
-    Padding = UDim.new(0, 5),
-    SortOrder = Enum.SortOrder.LayoutOrder
-}, Sidebar)
-
-local Content = make("Frame", {
-    Size = UDim2.new(1, -165, 1, -60),
-    Position = UDim2.fromOffset(155, 55),
-    BackgroundTransparency = 1
-}, Main)
-
-local Pages = {}
-local CurrentPage
-local NotifyLabel
-
-local function notify(message)
-    if NotifyLabel then NotifyLabel:Destroy() end
-
-    NotifyLabel = make("TextLabel", {
-        Size = UDim2.fromOffset(300, 42),
-        Position = UDim2.new(0.5, -150, 1, -60),
-        BackgroundColor3 = Colors.Panel,
-        TextColor3 = Colors.White,
-        Text = tostring(message),
-        TextSize = 12,
-        Font = Enum.Font.GothamSemibold,
-        ZIndex = 10
-    }, GUI)
-
-    make("UICorner", {CornerRadius = UDim.new(0, 8)}, NotifyLabel)
-
-    task.delay(2.5, function()
-        if NotifyLabel then
-            NotifyLabel:Destroy()
-            NotifyLabel = nil
-        end
-    end)
+local function char()
+    return LP.Character
 end
 
-local function getCharacter()
-    return Player.Character
-end
-
-local function getHumanoid()
-    local c = getCharacter()
+local function hum()
+    local c = char()
     return c and c:FindFirstChildOfClass("Humanoid")
 end
 
-local function getRoot()
-    local c = getCharacter()
+local function root()
+    local c = char()
     return c and c:FindFirstChild("HumanoidRootPart")
 end
 
-local function createPage(name)
-    local page = make("ScrollingFrame", {
-        Size = UDim2.fromScale(1, 1),
-        BackgroundColor3 = Colors.Panel,
-        BorderSizePixel = 0,
-        ScrollBarThickness = 4,
-        Visible = false,
-        CanvasSize = UDim2.new()
-    }, Content)
+local function notify(message)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = "CART3R VOID HUB",
+            Text = tostring(message),
+            Duration = 3
+        })
+    end)
+end
 
-    make("UICorner", {CornerRadius = UDim.new(0, 8)}, page)
+local gui = Instance.new("ScreenGui")
+gui.Name = "CART3R_VOID_HUB"
+gui.ResetOnSpawn = false
+gui.Parent = PG
 
-    local layout = make("UIListLayout", {
-        Padding = UDim.new(0, 6),
-        SortOrder = Enum.SortOrder.LayoutOrder
-    }, page)
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(340, 440)
+main.Position = UDim2.new(0.5, -170, 0.5, -220)
+main.BackgroundColor3 = Color3.fromRGB(17, 22, 19)
+main.BorderSizePixel = 0
+main.Active = true
+main.Draggable = true
+main.Parent = gui
+
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+
+local outline = Instance.new("UIStroke", main)
+outline.Color = Color3.fromRGB(65, 190, 105)
+outline.Thickness = 1.5
+
+local header = Instance.new("TextLabel")
+header.Size = UDim2.new(1, -50, 0, 42)
+header.Position = UDim2.fromOffset(12, 0)
+header.BackgroundTransparency = 1
+header.Text = "CART3R VOID HUB"
+header.TextColor3 = Color3.fromRGB(135, 255, 170)
+header.Font = Enum.Font.GothamBold
+header.TextSize = 16
+header.TextXAlignment = Enum.TextXAlignment.Left
+header.Parent = main
+
+local close = Instance.new("TextButton")
+close.Size = UDim2.fromOffset(32, 30)
+close.Position = UDim2.new(1, -39, 0, 6)
+close.Text = "×"
+close.TextSize = 22
+close.Font = Enum.Font.GothamBold
+close.TextColor3 = Color3.new(1, 1, 1)
+close.BackgroundColor3 = Color3.fromRGB(130, 45, 45)
+close.Parent = main
+Instance.new("UICorner", close).CornerRadius = UDim.new(0, 7)
+
+local tabBar = Instance.new("ScrollingFrame")
+tabBar.Position = UDim2.fromOffset(7, 46)
+tabBar.Size = UDim2.new(1, -14, 0, 36)
+tabBar.BackgroundTransparency = 1
+tabBar.BorderSizePixel = 0
+tabBar.ScrollBarThickness = 2
+tabBar.ScrollingDirection = Enum.ScrollingDirection.X
+tabBar.CanvasSize = UDim2.new()
+tabBar.Parent = main
+
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 5)
+tabLayout.Parent = tabBar
+
+tabLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    tabBar.CanvasSize = UDim2.fromOffset(
+        tabLayout.AbsoluteContentSize.X + 8, 0
+    )
+end)
+
+local pages = {}
+local activePage
+
+local function makePage(name)
+    local page = Instance.new("ScrollingFrame")
+    page.Name = name
+    page.Position = UDim2.fromOffset(8, 88)
+    page.Size = UDim2.new(1, -16, 1, -96)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 3
+    page.CanvasSize = UDim2.new()
+    page.Visible = false
+    page.Parent = main
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 6)
+    layout.Parent = page
 
     layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-        page.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 12)
+        page.CanvasSize = UDim2.fromOffset(
+            0, layout.AbsoluteContentSize.Y + 12
+        )
     end)
 
-    Pages[name] = page
+    pages[name] = page
 
-    local tab = make("TextButton", {
-        Size = UDim2.new(1, -8, 0, 35),
-        BackgroundColor3 = Colors.Background,
-        Text = name,
-        TextColor3 = Colors.White,
-        Font = Enum.Font.GothamSemibold,
-        TextSize = 11
-    }, Sidebar)
+    local tab = Instance.new("TextButton")
+    tab.Size = UDim2.fromOffset(88, 30)
+    tab.BackgroundColor3 = Color3.fromRGB(38, 55, 43)
+    tab.TextColor3 = Color3.new(1, 1, 1)
+    tab.Font = Enum.Font.GothamSemibold
+    tab.TextSize = 11
+    tab.Text = name
+    tab.Parent = tabBar
 
-    make("UICorner", {CornerRadius = UDim.new(0, 7)}, tab)
+    Instance.new("UICorner", tab).CornerRadius = UDim.new(0, 7)
 
     tab.Activated:Connect(function()
-        if CurrentPage then CurrentPage.Visible = false end
-        CurrentPage = page
+        if activePage then
+            activePage.Visible = false
+        end
+
+        activePage = page
         page.Visible = true
-        notify(name .. " opened")
+
+        for _, button in ipairs(tabBar:GetChildren()) do
+            if button:IsA("TextButton") then
+                button.BackgroundColor3 =
+                    button == tab
+                    and Color3.fromRGB(55, 130, 78)
+                    or Color3.fromRGB(38, 55, 43)
+            end
+        end
     end)
 
-    if not CurrentPage then
-        CurrentPage = page
+    if not activePage then
+        activePage = page
         page.Visible = true
+        tab.BackgroundColor3 = Color3.fromRGB(55, 130, 78)
     end
 
     return page
 end
 
 local function section(page, name)
-    make("TextLabel", {
-        Size = UDim2.new(1, -12, 0, 27),
-        BackgroundTransparency = 1,
-        Text = "  " .. name,
-        TextColor3 = Colors.Green,
-        TextSize = 12,
-        Font = Enum.Font.GothamBold,
-        TextXAlignment = Enum.TextXAlignment.Left
-    }, page)
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -4, 0, 24)
+    label.BackgroundTransparency = 1
+    label.Text = "— " .. name .. " —"
+    label.TextColor3 = Color3.fromRGB(130, 230, 155)
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 12
+    label.Parent = page
 end
 
-local function button(page, name, callback, experimental)
-    local b = make("TextButton", {
-        Size = UDim2.new(1, -12, 0, 34),
-        BackgroundColor3 = experimental and Colors.Amber or Colors.Background,
-        Text = name,
-        TextColor3 = Colors.White,
-        TextSize = 11,
-        Font = Enum.Font.GothamSemibold
-    }, page)
+local function button(page, name, callback)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -4, 0, 35)
+    b.BackgroundColor3 = Color3.fromRGB(39, 50, 42)
+    b.TextColor3 = Color3.fromRGB(245, 245, 245)
+    b.Font = Enum.Font.GothamSemibold
+    b.TextSize = 11
+    b.Text = name
+    b.Parent = page
 
-    make("UICorner", {CornerRadius = UDim.new(0, 7)}, b)
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
 
     b.Activated:Connect(function()
-        if callback then
-            callback()
-        else
-            notify(name .. " needs verified game support")
+        local ok, err = pcall(callback)
+        if not ok then
+            notify("Error: " .. tostring(err))
         end
     end)
 
     return b
 end
 
-local function toggle(page, name, callback, initial)
-    local enabled = initial or false
+local function toggle(page, name, key, callback)
+    local b
 
-    local b = button(page, name .. ": OFF", nil)
+    local function refresh()
+        b.Text = name .. " : " .. (S[key] and "ON" or "OFF")
+        b.BackgroundColor3 = S[key]
+            and Color3.fromRGB(38, 105, 62)
+            or Color3.fromRGB(39, 50, 42)
+    end
 
-    b.Activated:Connect(function()
-        enabled = not enabled
-        b.Text = name .. ": " .. (enabled and "ON" or "OFF")
-        b.BackgroundColor3 = enabled and Colors.Green or Colors.Background
-        callback(enabled)
+    b = button(page, name, function()
+        S[key] = not S[key]
+
+        if callback then
+            callback(S[key])
+        end
+
+        refresh()
     end)
 
+    refresh()
     return b
 end
 
-local function experimental(page, name)
-    button(page, name, function()
-        notify(name .. " requires verified game-side implementation")
-    end, true)
-end
+local function cycle(page, name, key, step, minimum, maximum)
+    local b
 
-local function sliderButtons(page, name, key, minimum, maximum, step)
-    button(page, name .. " -", function()
-        State[key] = math.max(minimum, State[key] - step)
-        notify(name .. ": " .. State[key])
+    local function refresh()
+        b.Text = name .. " : " .. tostring(S[key])
+    end
+
+    b = button(page, name, function()
+        S[key] = S[key] + step
+
+        if S[key] > maximum then
+            S[key] = minimum
+        end
+
+        refresh()
+
+        if key == "WalkSpeed" and S.Speed then
+            local h = hum()
+            if h then h.WalkSpeed = S.WalkSpeed end
+        end
+
+        if key == "FOV" then
+            local camera = workspace.CurrentCamera
+            if camera then camera.FieldOfView = S.FOV end
+        end
     end)
 
-    button(page, name .. " +", function()
-        State[key] = math.min(maximum, State[key] + step)
-        notify(name .. ": " .. State[key])
-    end)
+    refresh()
 end
 
--- TAB 1: FUN
-local Fun = createPage("Fun")
-section(Fun, "FUN FEATURES")
+local function getFolders()
+    local map = workspace:FindFirstChild("Map")
+    return
+        map and map:FindFirstChild("Foliage"),
+        workspace:FindFirstChild("Items"),
+        map
+end
 
-experimental(Fun, "Reveal Map")
-experimental(Fun, "Teleport All Trees")
-experimental(Fun, "Teleport Big Trees")
-experimental(Fun, "Teleport Chests")
-experimental(Fun, "Teleport Children [BETA]")
-experimental(Fun, "Teleport Entities")
-experimental(Fun, "Freeze Entities")
+local function getPart(obj)
+    if obj:IsA("BasePart") then
+        return obj
+    end
 
--- TAB 2: MAIN
-local MainPage = createPage("Main")
-section(MainPage, "MAIN FEATURES")
+    if obj:IsA("Model") then
+        return obj.PrimaryPart
+            or obj:FindFirstChildWhichIsA("BasePart", true)
+    end
 
-experimental(MainPage, "Ore Aura")
-toggle(MainPage, "Range Circle", function(v)
-    State.TreeAuraVisual = v
+    return nil
+end
+
+local function teleportTo(obj)
+    local r = root()
+    local target = getPart(obj)
+
+    if r and target then
+        r.CFrame = target.CFrame + Vector3.new(0, 5, 0)
+        return true
+    end
+
+    return false
+end
+
+local function nearestObject(container, filter)
+    local r = root()
+    if not r or not container then return nil end
+
+    local best
+    local bestDistance = math.huge
+
+    for _, obj in ipairs(container:GetDescendants()) do
+        if filter(obj) then
+            local part = getPart(obj)
+
+            if part then
+                local distance = (part.Position - r.Position).Magnitude
+
+                if distance < bestDistance then
+                    best = obj
+                    bestDistance = distance
+                end
+            end
+        end
+    end
+
+    return best
+end
+
+local function teleportCamp()
+    local _, _, map = getFolders()
+
+    if not map then
+        notify("Map folder not found")
+        return
+    end
+
+    for _, name in ipairs({"Camp", "Campfire", "MainCamp"}) do
+        local target = map:FindFirstChild(name, true)
+
+        if target and teleportTo(target) then
+            return
+        end
+    end
+
+    notify("Camp landmark not found")
+end
+
+-- ESP
+
+local function addHighlight(obj, color)
+    if highlights[obj] then return end
+    if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
+
+    local h = Instance.new("Highlight")
+    h.Adornee = obj
+    h.FillColor = color
+    h.OutlineColor = color
+    h.FillTransparency = 0.72
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Parent = gui
+
+    highlights[obj] = h
+end
+
+local function clearHighlights()
+    for obj, h in pairs(highlights) do
+        if h then h:Destroy() end
+        highlights[obj] = nil
+    end
+end
+
+local function refreshESP()
+    local foliage, items = getFolders()
+
+    if S.TreeESP and foliage then
+        for _, obj in ipairs(foliage:GetChildren()) do
+            addHighlight(obj, Color3.fromRGB(60, 255, 100))
+        end
+    end
+
+    if S.ItemESP and items then
+        for _, obj in ipairs(items:GetChildren()) do
+            addHighlight(obj, Color3.fromRGB(255, 205, 55))
+        end
+    end
+
+    for obj, h in pairs(highlights) do
+        local keep = obj and obj:IsDescendantOf(workspace)
+
+        if not keep or (not S.TreeESP and not S.ItemESP) then
+            h:Destroy()
+            highlights[obj] = nil
+        end
+    end
+end
+
+-- FLY CONTROLS
+
+local flyPad = Instance.new("Frame")
+flyPad.Size = UDim2.fromOffset(120, 120)
+flyPad.Position = UDim2.new(1, -135, 1, -155)
+flyPad.BackgroundColor3 = Color3.fromRGB(25, 45, 32)
+flyPad.BackgroundTransparency = 0.15
+flyPad.Visible = false
+flyPad.Parent = gui
+
+Instance.new("UICorner", flyPad).CornerRadius = UDim.new(1, 0)
+
+local function flyButton(name, position)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(50, 42)
+    b.Position = position
+    b.Text = name
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 11
+    b.BackgroundColor3 = Color3.fromRGB(50, 100, 65)
+    b.Parent = flyPad
+
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    return b
+end
+
+local flyUp = flyButton("UP", UDim2.new(0.5, -25, 0, 5))
+local flyDown = flyButton("DOWN", UDim2.new(0.5, -25, 1, -47))
+
+flyUp.MouseButton1Down:Connect(function()
+    vertical = 1
 end)
-sliderButtons(MainPage, "Aura Range", "Range", 10, 250, 10)
-experimental(MainPage, "Kill Aura")
-experimental(MainPage, "Require Hand Check")
-experimental(MainPage, "Auto TP to Targets")
-experimental(MainPage, "Infinite Saplings Exploit")
-experimental(MainPage, "Spam Plant")
-experimental(MainPage, "Restart Exploit")
-experimental(MainPage, "Entity Godmode")
-experimental(MainPage, "Become Invincible")
-sliderButtons(MainPage, "Hip Height", "HipHeight", 0, 30, 1)
-experimental(MainPage, "Aura")
-experimental(MainPage, "Tree Farm")
-experimental(MainPage, "Auto Eat")
-experimental(MainPage, "Auto Bandage")
-experimental(MainPage, "Hitbox Expansion")
-experimental(MainPage, "Security / Anti-AFK")
 
--- TAB 3: AUTO
-local Auto = createPage("Auto")
-section(Auto, "AUTOMATION")
+flyUp.MouseButton1Up:Connect(function()
+    vertical = 0
+end)
 
-experimental(Auto, "Auto Chop Trees")
-experimental(Auto, "Auto Chop Tree Type")
-experimental(Auto, "Auto Chop Trees Range")
-experimental(Auto, "Auto Plant Saplings")
-experimental(Auto, "Chop Status Visualiser")
-experimental(Auto, "Auto Eat Food")
-experimental(Auto, "Hunger Threshold")
-experimental(Auto, "Auto Bandage")
-experimental(Auto, "MedKit Included")
-experimental(Auto, "Heal Below")
-experimental(Auto, "Hitbox Size Multiplier")
-experimental(Auto, "Auto Skip Night")
-experimental(Auto, "Auto Stun")
-experimental(Auto, "Auto Crock Pot")
-experimental(Auto, "Food Choice")
-experimental(Auto, "Bring Food")
-experimental(Auto, "Auto Campfire")
-experimental(Auto, "Fuel Type")
-experimental(Auto, "Auto Fill")
-experimental(Auto, "Start Fuel Threshold")
-experimental(Auto, "Auto Scrap Logs")
-experimental(Auto, "Auto Scrap Gears")
-experimental(Auto, "Auto Pickup Flowers")
-experimental(Auto, "Auto Collect Coin Stacks")
-experimental(Auto, "Auto Open Seed Boxes")
-experimental(Auto, "Auto Chest [BETA]")
-experimental(Auto, "Plant & Build Stuff")
-experimental(Auto, "Plant Saplings")
-experimental(Auto, "Build Log Walls in Circle")
+flyDown.MouseButton1Down:Connect(function()
+    vertical = -1
+end)
 
--- TAB 4: MISC
-local Misc = createPage("Misc")
-section(Misc, "MISCELLANEOUS")
+flyDown.MouseButton1Up:Connect(function()
+    vertical = 0
+end)
+
+local function stopFly()
+    if flyVelocity then
+        flyVelocity:Destroy()
+        flyVelocity = nil
+    end
+
+    if flyGyro then
+        flyGyro:Destroy()
+        flyGyro = nil
+    end
+
+    flyPad.Visible = false
+    vertical = 0
+end
+
+local function startFly()
+    local r = root()
+    if not r then return end
+
+    stopFly()
+
+    flyVelocity = Instance.new("BodyVelocity")
+    flyVelocity.Name = "CART3R_FlyVelocity"
+    flyVelocity.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+    flyVelocity.Velocity = Vector3.zero
+    flyVelocity.Parent = r
+
+    flyGyro = Instance.new("BodyGyro")
+    flyGyro.Name = "CART3R_FlyGyro"
+    flyGyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
+    flyGyro.P = 1e4
+    flyGyro.CFrame = r.CFrame
+    flyGyro.Parent = r
+
+    flyPad.Visible = true
+end
+
+-- RANGE CIRCLE
+
+local function removeCircle()
+    if circle then
+        circle:Destroy()
+        circle = nil
+    end
+end
+
+local function updateCircle()
+    local r = root()
+    if not r or not S.RangeCircle then return end
+
+    if not circle then
+        circle = Instance.new("Part")
+        circle.Name = "CART3R_RangeCircle"
+        circle.Shape = Enum.PartType.Cylinder
+        circle.Anchored = true
+        circle.CanCollide = false
+        circle.CanTouch = false
+        circle.CanQuery = false
+        circle.Material = Enum.Material.Neon
+        circle.Color = Color3.fromRGB(80, 255, 120)
+        circle.Transparency = 0.72
+        circle.Parent = workspace
+    end
+
+    circle.Size = Vector3.new(0.12, S.Range * 2, S.Range * 2)
+    circle.CFrame = r.CFrame * CFrame.Angles(0, 0, math.rad(90))
+end
+
+-- TABS
+
+local Fun = makePage("Fun")
+local Main = makePage("Main")
+local Auto = makePage("Auto")
+local Misc = makePage("Misc")
+local Local = makePage("Local Player")
+
+-- FUN
+
+section(Fun, "TELEPORTS")
+
+button(Fun, "Teleport to Camp", teleportCamp)
+
+button(Fun, "Teleport to Nearest Tree", function()
+    local foliage = getFolders()
+
+    local target = foliage and nearestObject(foliage, function(obj)
+        return obj:IsA("Model")
+    end)
+
+    if target then
+        teleportTo(target)
+    else
+        notify("No tree found")
+    end
+end)
+
+button(Fun, "Teleport to Nearest Chest", function()
+    local _, _, map = getFolders()
+
+    local target = map and nearestObject(map, function(obj)
+        return obj:IsA("Model")
+            and string.find(string.lower(obj.Name), "chest")
+    end)
+
+    if target then
+        teleportTo(target)
+    else
+        notify("No chest found")
+    end
+end)
+
+button(Fun, "Reveal Hidden Map Parts", function()
+    local _, _, map = getFolders()
+
+    if not map then
+        notify("Map not found")
+        return
+    end
+
+    local count = 0
+
+    for _, obj in ipairs(map:GetDescendants()) do
+        if obj:IsA("BasePart") and obj.Name == "Hidden" then
+            obj.LocalTransparencyModifier = 0
+            count += 1
+        end
+    end
+
+    notify("Revealed " .. count .. " local parts")
+end)
+
+-- MAIN
+
+section(Main, "VISUAL RANGE")
+
+toggle(Main, "Range Circle", "RangeCircle", function(on)
+    if not on then removeCircle() end
+end)
+
+cycle(Main, "Range", "Range", 20, 20, 300)
+
+section(Main, "CHARACTER")
+
+button(Main, "Hip Height +1", function()
+    local h = hum()
+    if h then
+        h.HipHeight += 1
+        S.HipHeight = h.HipHeight
+    end
+end)
+
+button(Main, "Reset Hip Height", function()
+    local h = hum()
+    if h then
+        h.HipHeight = 0
+        S.HipHeight = 0
+    end
+end)
+
+-- AUTO
+
+section(Auto, "VISUAL AUTOMATION")
+
+toggle(Auto, "Tree ESP", "TreeESP", function()
+    refreshESP()
+end)
+
+toggle(Auto, "Item ESP", "ItemESP", function()
+    refreshESP()
+end)
+
+button(Auto, "Refresh ESP", refreshESP)
+
+-- MISC
+
+section(Misc, "SHOWCASED OPTIONS")
 
 button(Misc, "Reset Camera", function()
-    Camera.FieldOfView = Original.FOV
-    notify("Camera reset")
-end)
+    local h = hum()
+    local camera = workspace.CurrentCamera
 
-toggle(Misc, "Fullbright", function(v)
-    State.Fullbright = v
-    if v then
-        Lighting.Brightness = 3
-        Lighting.ClockTime = 14
-        Lighting.GlobalShadows = false
-    else
-        Lighting.Brightness = Original.Brightness
-        Lighting.ClockTime = Original.ClockTime
-        Lighting.GlobalShadows = true
+    if h and camera then
+        camera.CameraSubject = h
+        camera.CameraType = Enum.CameraType.Custom
+        camera.FieldOfView = 70
+        S.FOV = 70
     end
 end)
 
-toggle(Misc, "Remove Fog", function(v)
-    State.RemoveFog = v
-    Lighting.FogStart = v and 0 or Original.FogStart
-    Lighting.FogEnd = v and 100000 or Original.FogEnd
-end)
-
-toggle(Misc, "Remove Sky", function(v)
-    State.RemoveSky = v
-    for _, obj in ipairs(Lighting:GetChildren()) do
-        if obj:IsA("Sky") then
-            obj.Enabled = not v
+toggle(Misc, "Fullbright", "Fullbright", function(on)
+    if on then
+        Lighting.Brightness = 3
+        Lighting.ClockTime = 14
+        Lighting.Ambient = Color3.new(1, 1, 1)
+        Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+    else
+        for k, v in pairs(originalLighting) do
+            Lighting[k] = v
         end
     end
 end)
 
-toggle(Misc, "Show Coordinates", function(v)
-    State.Coordinates = v
+toggle(Misc, "Remove Fog", "RemoveFog", function(on)
+    Lighting.FogEnd = on and 1000000 or originalLighting.FogEnd
+    Lighting.FogStart = on and 0 or originalLighting.FogStart
 end)
 
--- TAB 5: UPDATE FOCUSED
-local Updates = createPage("Update Focused")
-section(Updates, "UPDATE FEATURES")
-
-for _, name in ipairs({
-    "Christmas", "Halloween", "Bee", "Alien", "Easter",
-    "Jungle", "Valentines", "Hard Mode", "Fairy", "Classes",
-    "Reindeer Quests", "Feed Chubby Reindeer", "Mail Delivery",
-    "Scales", "Lights", "Ice Race"
-}) do
-    experimental(Updates, name)
-end
-
--- TAB 6: DAY FARM
-local DayFarm = createPage("Day Farm")
-section(DayFarm, "DAY FARM")
-
-button(DayFarm, "Day Statistics", function()
-    notify("Day: " .. tostring(workspace:GetAttribute("Day") or "Unknown"))
+toggle(Misc, "Remove Sky", "RemoveSky", function(on)
+    if on then
+        for _, obj in ipairs(Lighting:GetChildren()) do
+            if obj:IsA("Sky") then
+                obj.Parent = nil
+            end
+        end
+    else
+        for _, sky in ipairs(originalSky) do
+            sky:Clone().Parent = Lighting
+        end
+    end
 end)
 
-experimental(DayFarm, "Day Farm Status")
-experimental(DayFarm, "Skipped Steps")
-experimental(DayFarm, "Start Day Farm")
-experimental(DayFarm, "Stop Find Task")
+toggle(Misc, "Show Coordinates", "Coordinates")
 
--- TAB 7: BRING STUFF
-local Bring = createPage("Bring Stuff")
-section(Bring, "BRING SETTINGS")
-
-experimental(Bring, "Use Freecam")
-experimental(Bring, "Untouchable by Others")
-experimental(Bring, "Bring Method: Ultra Fast")
-experimental(Bring, "Bring Location: Player")
-experimental(Bring, "Max Per Item: 100")
-experimental(Bring, "Bring Cooldown: 1")
-experimental(Bring, "No Bring Amount Limit")
-experimental(Bring, "Bring Height: 20")
-
-section(Bring, "ITEM CATEGORIES")
-
-for _, name in ipairs({
-    "Bring Cultists", "Bring Meteor Items", "Bring Fuel [BETA]",
-    "Bring Logs [BETA]", "Bring Food", "Bring Healing",
-    "Bring Gears", "Bring Guns & Armor", "Bring Others"
-}) do
-    experimental(Bring, name)
-end
-
--- TAB 8: LOCAL PLAYER
-local Local = createPage("Local Player")
-section(Local, "TELEPORT LOCATIONS")
-
-for _, name in ipairs({
-    "Camp", "Stronghold", "Cultist Generator Base",
-    "Stronghold Diamond Chest", "Caravan", "Fairy", "Anvil"
-}) do
-    experimental(Local, "Teleport to " .. name)
-end
+-- LOCAL PLAYER
 
 section(Local, "MOVEMENT")
 
-sliderButtons(Local, "Walk Speed", "WalkSpeed", 8, 100, 4)
-sliderButtons(Local, "Fly Speed", "FlySpeed", 10, 150, 5)
-sliderButtons(Local, "Field Of View", "FOV", 40, 120, 5)
-
-toggle(Local, "Fly", function(v)
-    State.Fly = v
-    notify("Fly " .. (v and "enabled" or "disabled"))
+toggle(Local, "Fly", "Fly", function(on)
+    if on then
+        startFly()
+    else
+        stopFly()
+    end
 end)
 
-toggle(Local, "Noclip", function(v)
-    State.Noclip = v
+toggle(Local, "Speed", "Speed", function(on)
+    local h = hum()
+    if h then
+        h.WalkSpeed = on and S.WalkSpeed or 16
+    end
 end)
 
-toggle(Local, "Infinite Jump", function(v)
-    State.InfiniteJump = v
+cycle(Local, "Walk Speed", "WalkSpeed", 5, 16, 100)
+cycle(Local, "Fly Speed", "FlySpeed", 10, 20, 150)
+cycle(Local, "FOV", "FOV", 10, 50, 120)
+
+button(Local, "Reset FOV", function()
+    S.FOV = 70
+    workspace.CurrentCamera.FieldOfView = 70
 end)
 
-button(Local, "TP Walk", function()
-    notify("TP Walk requires additional movement implementation")
+toggle(Local, "Noclip", "Noclip", function(on)
+    if not on then
+        for part, original in pairs(originalCollision) do
+            if part and part.Parent then
+                part.CanCollide = original
+            end
+        end
+
+        table.clear(originalCollision)
+    end
 end)
 
-button(Local, "Rich Shader", function()
-    notify("Shader preset unavailable")
-end)
+toggle(Local, "Infinite Jump", "InfiniteJump")
 
-button(Local, "Shader Color", function()
-    notify("Shader color editor unavailable")
-end)
+button(Local, "Teleport to Camp", teleportCamp)
 
-button(Local, "Lighting Theme", function()
-    notify("Lighting theme selector unavailable")
-end)
+-- STOP ALL
 
-button(Local, "Enable Lighting Theme", function()
-    notify("Lighting theme unavailable")
-end)
+button(Local, "STOP ALL LOCAL FEATURES", function()
+    S.Fly = false
+    S.Speed = false
+    S.Noclip = false
+    S.InfiniteJump = false
+    S.TreeESP = false
+    S.ItemESP = false
+    S.RangeCircle = false
+    S.Fullbright = false
+    S.RemoveFog = false
+    S.RemoveSky = false
+    S.Coordinates = false
 
-button(Local, "Aesthetic Lighting", function()
-    notify("Aesthetic lighting preset unavailable")
-end)
+    stopFly()
+    removeCircle()
+    clearHighlights()
 
--- LOCAL PLAYER LOOP
-local originalCollisions = {}
-
-local function restoreCollisions()
-    for part, value in pairs(originalCollisions) do
+    for part, original in pairs(originalCollision) do
         if part and part.Parent then
-            part.CanCollide = value
+            part.CanCollide = original
         end
     end
-    table.clear(originalCollisions)
-end
 
-local function stopAll()
-    State.Fly = false
-    State.Noclip = false
-    State.InfiniteJump = false
-    State.Fullbright = false
-    State.RemoveFog = false
-    State.RemoveSky = false
-    State.Coordinates = false
+    table.clear(originalCollision)
 
-    restoreCollisions()
-
-    Lighting.Brightness = Original.Brightness
-    Lighting.ClockTime = Original.ClockTime
-    Lighting.FogStart = Original.FogStart
-    Lighting.FogEnd = Original.FogEnd
-    Lighting.GlobalShadows = true
-
-    Camera.FieldOfView = Original.FOV
-
-    local h = getHumanoid()
+    local h = hum()
     if h then
         h.WalkSpeed = 16
         h.HipHeight = 0
     end
 
-    notify("Local settings restored")
-end
-
-RunService.Heartbeat:Connect(function()
-    local h = getHumanoid()
-    local root = getRoot()
-    local character = getCharacter()
-
-    if h then
-        h.WalkSpeed = State.Speed
-        h.HipHeight = State.HipHeight
+    for k, v in pairs(originalLighting) do
+        Lighting[k] = v
     end
 
-    if State.Noclip and character then
-        for _, part in ipairs(character:GetDescendants()) do
-            if part:IsA("BasePart") then
-                if originalCollisions[part] == nil then
-                    originalCollisions[part] = part.CanCollide
-                end
-                part.CanCollide = false
-            end
-        end
-    elseif next(originalCollisions) then
-        restoreCollisions()
+    notify("Local features stopped")
+end)
+
+-- REOPEN BUTTON
+
+local reopen = Instance.new("TextButton")
+reopen.Size = UDim2.fromOffset(112, 36)
+reopen.Position = UDim2.new(0, 12, 0.5, -18)
+reopen.Text = "CART3R OPEN"
+reopen.TextColor3 = Color3.new(1, 1, 1)
+reopen.Font = Enum.Font.GothamBold
+reopen.TextSize = 12
+reopen.BackgroundColor3 = Color3.fromRGB(35, 110, 65)
+reopen.Visible = false
+reopen.Parent = gui
+
+Instance.new("UICorner", reopen).CornerRadius = UDim.new(0, 8)
+
+close.Activated:Connect(function()
+    main.Visible = false
+    reopen.Visible = true
+end)
+
+reopen.Activated:Connect(function()
+    main.Visible = true
+    reopen.Visible = false
+end)
+
+-- RUNTIME
+
+connections.heartbeat = RunService.Heartbeat:Connect(function()
+    if stopped then return end
+
+    local h = hum()
+    local r = root()
+
+    if S.Speed and h and h.WalkSpeed ~= S.WalkSpeed then
+        h.WalkSpeed = S.WalkSpeed
     end
 
-    if State.Fly and root and h then
+    if S.Fly and r and flyVelocity and flyGyro then
+        local camera = workspace.CurrentCamera
         local direction = Vector3.zero
 
         if UIS:IsKeyDown(Enum.KeyCode.W) then
-            direction += Camera.CFrame.LookVector
-        end
-        if UIS:IsKeyDown(Enum.KeyCode.S) then
-            direction -= Camera.CFrame.LookVector
-        end
-        if UIS:IsKeyDown(Enum.KeyCode.A) then
-            direction -= Camera.CFrame.RightVector
-        end
-        if UIS:IsKeyDown(Enum.KeyCode.D) then
-            direction += Camera.CFrame.RightVector
-        end
-        if UIS:IsKeyDown(Enum.KeyCode.Space) then
-            direction += Vector3.yAxis
-        end
-        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then
-            direction -= Vector3.yAxis
+            direction += camera.CFrame.LookVector
         end
 
-        root.AssemblyLinearVelocity = direction.Magnitude > 0
-            and direction.Unit * State.FlySpeed
+        if UIS:IsKeyDown(Enum.KeyCode.S) then
+            direction -= camera.CFrame.LookVector
+        end
+
+        if UIS:IsKeyDown(Enum.KeyCode.A) then
+            direction -= camera.CFrame.RightVector
+        end
+
+        if UIS:IsKeyDown(Enum.KeyCode.D) then
+            direction += camera.CFrame.RightVector
+        end
+
+        direction += Vector3.new(0, vertical, 0)
+
+        -- Touch movement uses the mobile thumbstick.
+        if h and h.MoveDirection.Magnitude > 0 then
+            direction += h.MoveDirection
+        end
+
+        flyVelocity.Velocity =
+            direction.Magnitude > 0
+            and direction.Unit * S.FlySpeed
             or Vector3.zero
 
-        h:ChangeState(Enum.HumanoidStateType.Physics)
+        flyGyro.CFrame = camera.CFrame
     end
 
-    if State.Coordinates and root then
-        notify(string.format(
-            "X %.0f | Y %.0f | Z %.0f",
-            root.Position.X,
-            root.Position.Y,
-            root.Position.Z
-        ))
-        State.Coordinates = false
+    if S.Noclip and char() then
+        for _, part in ipairs(char():GetDescendants()) do
+            if part:IsA("BasePart") then
+                if originalCollision[part] == nil then
+                    originalCollision[part] = part.CanCollide
+                end
+
+                part.CanCollide = false
+            end
+        end
     end
 
-    Camera.FieldOfView = State.FOV
+    if S.RangeCircle then
+        updateCircle()
+    end
+
+    if S.TreeESP or S.ItemESP then
+        refreshESP()
+    end
+
+    if S.Coordinates and r then
+        header.Text = string.format(
+            "CART3R | %.0f, %.0f, %.0f",
+            r.Position.X,
+            r.Position.Y,
+            r.Position.Z
+        )
+    else
+        header.Text = "CART3R VOID HUB"
+    end
 end)
 
-UIS.JumpRequest:Connect(function()
-    if State.InfiniteJump then
-        local h = getHumanoid()
+connections.jump = UIS.JumpRequest:Connect(function()
+    if S.InfiniteJump then
+        local h = hum()
         if h then
             h:ChangeState(Enum.HumanoidStateType.Jumping)
         end
     end
 end)
 
-Player.CharacterAdded:Connect(function()
-    restoreCollisions()
-end)
+connections.character = LP.CharacterAdded:Connect(function()
+    task.wait(1)
 
-Close.Activated:Connect(function()
-    Main.Visible = false
-end)
+    if S.Fly then
+        startFly()
+    end
 
-local Reopen = make("TextButton", {
-    Size = UDim2.fromOffset(110, 35),
-    Position = UDim2.new(0, 12, 0.5, -17),
-    BackgroundColor3 = Colors.Green,
-    Text = "OPEN CART3R",
-    TextColor3 = Colors.White,
-    Font = Enum.Font.GothamBold,
-    TextSize = 11,
-    Visible = false
-}, GUI)
-
-make("UICorner", {CornerRadius = UDim.new(0, 8)}, Reopen)
-
-Close.Activated:Connect(function()
-    Main.Visible = false
-    Reopen.Visible = true
-end)
-
-Reopen.Activated:Connect(function()
-    Main.Visible = true
-    Reopen.Visible = false
-end)
-
--- DRAG WINDOW
-local dragging = false
-local dragStart
-local startPosition
-
-Top.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPosition = Main.Position
+    if S.Speed then
+        local h = hum()
+        if h then h.WalkSpeed = S.WalkSpeed end
     end
 end)
 
-UIS.InputChanged:Connect(function(input)
-    if dragging and (
-        input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch
-    ) then
-        local delta = input.Position - dragStart
-        Main.Position = UDim2.new(
-            startPosition.X.Scale,
-            startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale,
-            startPosition.Y.Offset + delta.Y
-        )
+gui.Destroying:Connect(function()
+    stopped = true
+
+    for _, connection in pairs(connections) do
+        pcall(function()
+            connection:Disconnect()
+        end)
+    end
+
+    stopFly()
+    removeCircle()
+    clearHighlights()
+
+    for part, original in pairs(originalCollision) do
+        if part and part.Parent then
+            part.CanCollide = original
+        end
+    end
+
+    for k, v in pairs(originalLighting) do
+        pcall(function()
+            Lighting[k] = v
+        end)
     end
 end)
-
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = false
-    end
-end)
-
-button(Local, "STOP ALL", stopAll)
 
 notify("CART3R VOID HUB loaded")
