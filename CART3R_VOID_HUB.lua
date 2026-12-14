@@ -1,3 +1,4 @@
+
 -- CART3R VOID HUB
 -- 99 Nights in the Forest
 -- Standalone client-side utility UI.
@@ -185,27 +186,22 @@ local function section(page, text)
     l.Parent = page
 end
 
-
-local function button(page, text, callback, unverified)
+local function button(page, text, callback, disabled)
     local b = Instance.new("TextButton")
     b.Size = UDim2.new(1, -4, 0, 34)
-
-    b.BackgroundColor3 = unverified
-        and Color3.fromRGB(105, 75, 30)
-        or Color3.fromRGB(39, 48, 42)
-
-    b.TextColor3 = Color3.fromRGB(245, 245, 245)
+    b.BackgroundColor3 = disabled
+        and Color3.fromRGB(55,55,55)
+        or Color3.fromRGB(39,48,42)
+    b.TextColor3 = disabled
+        and Color3.fromRGB(160,160,160)
+        or Color3.fromRGB(245,245,245)
     b.Font = Enum.Font.GothamSemibold
     b.TextSize = 11
     b.Text = text
-    b.AutoButtonColor = true
+    b.AutoButtonColor = not disabled
     b.Parent = page
-
     Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
-
-    b.Activated:Connect(function()
-        if callback then
-            callback()end
+    if not disabled then b.Activated:Connect(callback) end
     return b
 end
 
