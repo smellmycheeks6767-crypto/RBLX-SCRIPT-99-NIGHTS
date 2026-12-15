@@ -2,7 +2,7 @@
 
 -- CART3R VOID HUB
 -- 99 NIGHTS IN THE FOREST
--- Rebuilt with verified game paths and real callbacks.
+-- Updated build: Tree Aura, Fly, Fire Controls, Item Destinations
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -30,7 +30,13 @@ local S = {
     Coordinates = false,
     RangeCircle = false,
     AutoChop = false,
+    TreeAura = false,
     KillAura = false,
+
+    AutoFuel = false,
+    KeepFireBurning = false,
+
+    Destination = "Player",
 
     WalkSpeed = 24,
     FlySpeed = 55,
@@ -51,6 +57,8 @@ local flyGyro
 local vertical = 0
 local stopped = false
 local lastESP = 0
+local lastFuel = 0
+local heldKeys = {}
 
 local originalLighting = {
     Brightness = Lighting.Brightness,
@@ -91,6 +99,55 @@ local function getFolders()
         map and map:FindFirstChild("Foliage"),
         workspace:FindFirstChild("Items"),
         map
+end
+
+local function getPart(obj)
+    if not obj then return nil end
+
+    if obj:IsA("BasePart") then
+        return obj
+    end
+
+    if obj:IsA("Model") then
+        return obj.PrimaryPart
+            or obj:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    return nil
+end
+
+local function findNamed(rootObject, names)
+    if not rootObject then return nil end
+
+    for _, name in ipairs(names) do
+        local found = rootObject:FindFirstChild(name, true)
+        if found then return found end
+    end
+
+    return nil
+end
+
+local function getCampFire()
+    local _, _, map = getFolders()
+    if not map then return nil end
+
+    local camp = map:FindFirstChild("Campground", true)
+    return findNamed(camp or map, {
+        "MainFire",
+        "Campfire",
+        "Fire"
+    })
+end
+
+local function getGrinder()
+    local _, _, map = getFolders()
+
+    return findNamed(map or workspace, {
+        "Grinder",
+        "ScrapMachine",
+        "Scrap Machine",
+        "Scrap Grinder"
+    })
 end
 
 local function getWeapon()
@@ -141,9 +198,7 @@ local function damageTarget(target)
         return false
     end
 
-    local part = target.PrimaryPart
-        or target:FindFirstChildWhichIsA("BasePart", true)
-
+    local part = getPart(target)
     if not part then return false end
 
     local distance = (part.Position - r.Position).Magnitude
@@ -152,11 +207,11 @@ local function damageTarget(target)
         return false
     end
 
-    local success = pcall(function()
-        remote:InvokeServer(target, weapon, 999, r.CFrame)
+    local success, result = pcall(function()
+        return remote:InvokeServer(target, weapon, 999, r.CFrame)
     end)
 
-    return success
+    return success and result ~= false
 end
 
 -- GUI
@@ -167,8 +222,8 @@ gui.ResetOnSpawn = false
 gui.Parent = PG
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(340, 450)
-main.Position = UDim2.new(0.5, -170, 0.5, -225)
+main.Size = UDim2.fromOffset(350, 465)
+main.Position = UDim2.new(0.5, -175, 0.5, -232)
 main.BackgroundColor3 = Color3.fromRGB(17, 22, 19)
 main.BorderSizePixel = 0
 main.Active = true
@@ -370,20 +425,9 @@ end
 
 -- TELEPORTS
 
-local function getPart(obj)
-    if obj:IsA("BasePart") then return obj end
-
-    if obj:IsA("Model") then
-        return obj.PrimaryPart
-            or obj:FindFirstChildWhichIsA("BasePart", true)
-    end
-
-    return nil
-end
-
 local function teleportTo(obj)
     local r = root()
-    local part = obj and getPart(obj)
+    local part = getPart(obj)
 
     if r and part then
         r.CFrame = part.CFrame + Vector3.new(0, 5, 0)
@@ -394,21 +438,10 @@ local function teleportTo(obj)
 end
 
 local function teleportCamp()
-    local _, _, map = getFolders()
+    local fire = getCampFire()
 
-    if not map then
-        notify("Map not found")
+    if fire and teleportTo(fire) then
         return
-    end
-
-    local camp = map:FindFirstChild("Campground", true)
-    local fire = camp and camp:FindFirstChild("MainFire", true)
-
-    if fire and teleportTo(fire) then return end
-
-    for _, name in ipairs({"Camp", "Campfire", "MainCamp"}) do
-        local obj = map:FindFirstChild(name, true)
-        if obj and teleportTo(obj) then return end
     end
 
     notify("Campfire not found")
@@ -487,10 +520,7 @@ local function refreshESP()
     end
 end
 
--- BRING ITEMS
--- Uses the item names and PrimaryPart structure found in the
--- public reference script. Client-side movement is not proof
--- that the server will accept the pickup.
+-- ITEM GROUPS
 
 local ItemGroups = {
     Fuel = {
@@ -529,12 +559,48 @@ local ItemGroups = {
     }
 }
 
+local function getDestinationPart()
+    if S.Destination == "Fire" then
+        return getPart(getCampFire())
+    elseif S.Destination == "Grinder" then
+        return getPart(getGrinder())
+    end
+
+    return root()
+end
+
+local function moveItemToDestination(obj)
+    local destination = getDestinationPart()
+    local part = getPart(obj)
+
+    if not destination or not part then
+        return false
+    end
+
+    local offset = CFrame.new(
+        math.random(-3, 3),
+        2,
+        math.random(-3, 3)
+    )
+
+    local targetCFrame = destination.CFrame * offset
+
+    local success = pcall(function()
+        if obj:IsA("Model") then
+            obj:PivotTo(targetCFrame)
+        else
+            obj.CFrame = targetCFrame
+        end
+    end)
+
+    return success
+end
+
 local function bringItems(names)
     local items = workspace:FindFirstChild("Items")
-    local r = root()
 
-    if not items or not r then
-        notify("Items folder or character missing")
+    if not items then
+        notify("Items folder missing")
         return
     end
 
@@ -548,21 +614,8 @@ local function bringItems(names)
     for _, obj in ipairs(items:GetChildren()) do
         if moved >= S.MaxBring then break end
 
-        if wanted[obj.Name]
-            and obj:IsA("Model")
-            and obj.PrimaryPart then
-
-            local offset = CFrame.new(
-                math.random(-5, 5),
-                0,
-                math.random(-5, 5)
-            )
-
-            local ok = pcall(function()
-                obj.PrimaryPart.CFrame = r.CFrame * offset
-            end)
-
-            if ok then
+        if wanted[obj.Name] and getPart(obj) then
+            if moveItemToDestination(obj) then
                 moved += 1
             end
 
@@ -570,10 +623,13 @@ local function bringItems(names)
         end
     end
 
-    notify("Moved " .. moved .. " matching models locally")
+    notify(
+        "Moved " .. moved .. " items locally toward "
+        .. S.Destination
+    )
 end
 
--- AUTO CHOP
+-- TREE DETECTION / AUTO CHOP
 
 local TreeNames = {
     ["Small Tree"] = true,
@@ -581,34 +637,46 @@ local TreeNames = {
     ["TreeBig2"] = true
 }
 
+local function isTree(obj)
+    if not obj:IsA("Model") then return false end
+
+    if TreeNames[obj.Name] then
+        return true
+    end
+
+    local lowerName = string.lower(obj.Name)
+
+    return string.find(lowerName, "tree") ~= nil
+        and getPart(obj) ~= nil
+end
+
 local function chopTrees()
     local foliage, _, map = getFolders()
     local landmarks = map and map:FindFirstChild("Landmarks")
 
     local r = root()
-    if not r then return end
-
-    if not getWeapon() then
-        return
-    end
+    if not r or not getWeapon() then return end
 
     local folders = {foliage, landmarks}
 
     for _, folder in ipairs(folders) do
         if folder then
             for _, tree in ipairs(folder:GetChildren()) do
-                if not S.AutoChop then return end
+                if not S.AutoChop and not S.TreeAura then
+                    return
+                end
 
-                if tree:IsA("Model")
-                    and TreeNames[tree.Name]
-                    and tree.PrimaryPart then
+                if isTree(tree) then
+                    local part = getPart(tree)
 
-                    local distance =
-                        (tree.PrimaryPart.Position - r.Position).Magnitude
+                    if part then
+                        local distance =
+                            (part.Position - r.Position).Magnitude
 
-                    if distance <= S.ChopRange then
-                        damageTarget(tree)
-                        task.wait(0.12)
+                        if distance <= S.ChopRange then
+                            damageTarget(tree)
+                            task.wait(0.12)
+                        end
                     end
                 end
             end
@@ -637,12 +705,13 @@ local function killAura()
     for _, target in ipairs(characters:GetChildren()) do
         if not S.KillAura then return end
 
+        local part = getPart(target)
+
         if target:IsA("Model")
-            and target.PrimaryPart
+            and part
             and not FriendlyNames[target.Name] then
 
-            local distance =
-                (target.PrimaryPart.Position - r.Position).Magnitude
+            local distance = (part.Position - r.Position).Magnitude
 
             if distance <= S.KillRange then
                 damageTarget(target)
@@ -650,6 +719,170 @@ local function killAura()
             end
         end
     end
+end
+
+-- FIRE CONTROLS
+
+local function getFuelItems()
+    local items = workspace:FindFirstChild("Items")
+    if not items then return {} end
+
+    local fuelNames = {
+        ["Log"] = true,
+        ["Coal"] = true,
+        ["Fuel Canister"] = true,
+        ["Oil Barrel"] = true
+    }
+
+    local found = {}
+
+    for _, obj in ipairs(items:GetChildren()) do
+        if fuelNames[obj.Name] then
+            table.insert(found, obj)
+        end
+    end
+
+    return found
+end
+
+local function addFuelToFire()
+    local fire = getCampFire()
+    local firePart = getPart(fire)
+
+    if not firePart then
+        notify("Main fire not found")
+        return
+    end
+
+    local fuel = getFuelItems()
+
+    if #fuel == 0 then
+        notify("No recognized fuel items found")
+        return
+    end
+
+    local moved = 0
+
+    for _, item in ipairs(fuel) do
+        if moved >= S.MaxBring then break end
+
+        local part = getPart(item)
+
+        if part then
+            local offset = CFrame.new(
+                math.random(-3, 3),
+                2,
+                math.random(-3, 3)
+            )
+
+            local success = pcall(function()
+                if item:IsA("Model") then
+                    item:PivotTo(firePart.CFrame * offset)
+                else
+                    item.CFrame = firePart.CFrame * offset
+                end
+            end)
+
+            if success then
+                moved += 1
+            end
+        end
+
+        task.wait(0.03)
+    end
+
+    notify(
+        "Placed " .. moved
+        .. " fuel items near the fire locally"
+    )
+end
+
+local function getFireStatus()
+    local fire = getCampFire()
+
+    if not fire then
+        return "Fire not found"
+    end
+
+    local details = {}
+
+    for _, obj in ipairs(fire:GetDescendants()) do
+        if obj:IsA("ValueBase") then
+            local lower = string.lower(obj.Name)
+
+            if string.find(lower, "fuel")
+                or string.find(lower, "level")
+                or string.find(lower, "burn") then
+
+                table.insert(
+                    details,
+                    obj.Name .. ": " .. tostring(obj.Value)
+                )
+            end
+        end
+    end
+
+    if #details == 0 then
+        return "Fire found; fuel/level data not exposed"
+    end
+
+    return table.concat(details, " | ")
+end
+
+local function tryUpgradeFire()
+    local fire = getCampFire()
+
+    if not fire then
+        notify("Fire not found")
+        return
+    end
+
+    local prompts = {}
+
+    for _, obj in ipairs(fire:GetDescendants()) do
+        if obj:IsA("ProximityPrompt") then
+            local name = string.lower(obj.Name .. " " .. obj.ActionText)
+
+            if string.find(name, "upgrade") then
+                table.insert(prompts, obj)
+            end
+        end
+    end
+
+    if #prompts == 0 then
+        notify("No verified fire upgrade prompt found")
+        return
+    end
+
+    for _, prompt in ipairs(prompts) do
+        if prompt.Enabled then
+            local success = pcall(function()
+                prompt:InputHoldBegin()
+                task.wait(math.max(prompt.HoldDuration, 0.2))
+                prompt:InputHoldEnd()
+            end)
+
+            if success then
+                notify("Upgrade interaction attempted")
+                return
+            end
+        end
+    end
+
+    notify("Could not activate an upgrade prompt")
+end
+
+local function autoFuel()
+    if not S.AutoFuel and not S.KeepFireBurning then
+        return
+    end
+
+    if os.clock() - lastFuel < 3 then
+        return
+    end
+
+    lastFuel = os.clock()
+    addFuelToFire()
 end
 
 -- RANGE CIRCLE
@@ -683,7 +916,7 @@ local function updateCircle()
     circle.CFrame = r.CFrame * CFrame.Angles(0, 0, math.rad(90))
 end
 
--- FLY
+-- FLY CONTROLS
 
 local flyPad = Instance.new("Frame")
 flyPad.Size = UDim2.fromOffset(120, 120)
@@ -713,26 +946,30 @@ end
 local flyUp = flyButton("UP", UDim2.new(0.5, -25, 0, 5))
 local flyDown = flyButton("DOWN", UDim2.new(0.5, -25, 1, -47))
 
+local function setVertical(value)
+    vertical = value
+end
+
 flyUp.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.Touch
         or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        vertical = 1
+        setVertical(1)
     end
 end)
 
 flyUp.InputEnded:Connect(function()
-    vertical = 0
+    if vertical == 1 then setVertical(0) end
 end)
 
 flyDown.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.Touch
         or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        vertical = -1
+        setVertical(-1)
     end
 end)
 
 flyDown.InputEnded:Connect(function()
-    vertical = 0
+    if vertical == -1 then setVertical(0) end
 end)
 
 local function stopFly()
@@ -751,6 +988,7 @@ local function stopFly()
 
     flyPad.Visible = false
     vertical = 0
+    table.clear(heldKeys)
 end
 
 local function startFly()
@@ -771,7 +1009,49 @@ local function startFly()
     flyGyro.P = 1e4
     flyGyro.Parent = r
 
-    flyPad.Visible = true
+    flyPad.Visible = UIS.TouchEnabled
+end
+
+UIS.InputBegan:Connect(function(input, processed)
+    if processed or not S.Fly then return end
+
+    if input.KeyCode == Enum.KeyCode.Space then
+        heldKeys.Up = true
+    elseif input.KeyCode == Enum.KeyCode.LeftControl then
+        heldKeys.Down = true
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.Space then
+        heldKeys.Up = false
+    elseif input.KeyCode == Enum.KeyCode.LeftControl then
+        heldKeys.Down = false
+    end
+end)
+
+local function getGamepadVertical()
+    local states = UIS:GetGamepadState(Enum.UserInputType.Gamepad1)
+
+    for _, input in ipairs(states) do
+        if input.KeyCode == Enum.KeyCode.ButtonR2 then
+            if input.Position.Z > 0.1 then return 1 end
+        elseif input.KeyCode == Enum.KeyCode.ButtonL2 then
+            if input.Position.Z > 0.1 then return -1 end
+        end
+    end
+
+    return 0
+end
+
+local function getFlyVertical()
+    if heldKeys.Up then return 1 end
+    if heldKeys.Down then return -1 end
+
+    local gamepad = getGamepadVertical()
+    if gamepad ~= 0 then return gamepad end
+
+    return vertical
 end
 
 -- TABS
@@ -780,6 +1060,8 @@ local Fun = makePage("Fun")
 local Main = makePage("Main")
 local Auto = makePage("Auto")
 local Bring = makePage("Bring Stuff")
+local Fire = makePage("Fire")
+local Settings = makePage("Settings")
 local Misc = makePage("Misc")
 local Local = makePage("Local Player")
 
@@ -791,9 +1073,7 @@ button(Fun, "Teleport to Campfire", teleportCamp)
 
 button(Fun, "Teleport to Nearest Tree", function()
     local foliage = getFolders()
-    local target = foliage and nearest(foliage, function(obj)
-        return obj:IsA("Model") and TreeNames[obj.Name]
-    end)
+    local target = foliage and nearest(foliage, isTree)
 
     if target then
         teleportTo(target)
@@ -814,6 +1094,14 @@ button(Fun, "Teleport to Nearest Chest", function()
         teleportTo(target)
     else
         notify("No chest found")
+    end
+end)
+
+button(Fun, "Teleport to Grinder", function()
+    local grinder = getGrinder()
+
+    if not grinder or not teleportTo(grinder) then
+        notify("Grinder not found")
     end
 end)
 
@@ -867,6 +1155,8 @@ section(Auto, "TREE FARM")
 
 toggle(Auto, "Auto Chop Trees", "AutoChop")
 
+toggle(Auto, "Tree Aura", "TreeAura")
+
 cycle(Auto, "Chop Range", "ChopRange", 25, 25, 500)
 
 toggle(Auto, "Tree ESP", "TreeESP")
@@ -885,7 +1175,7 @@ button(Bring, "Bring All Items", function()
 
     if items then
         for _, obj in ipairs(items:GetChildren()) do
-            if obj:IsA("Model") then
+            if getPart(obj) then
                 table.insert(names, obj.Name)
             end
         end
@@ -927,6 +1217,94 @@ button(Bring, "Bring Others", function()
 end)
 
 cycle(Bring, "Maximum Items", "MaxBring", 25, 25, 500)
+
+-- FIRE
+
+section(Fire, "FIRE STATUS")
+
+button(Fire, "Check Fire Level / Fuel", function()
+    notify(getFireStatus())
+end)
+
+button(Fire, "Add Fuel Manually", addFuelToFire)
+
+section(Fire, "AUTOMATION")
+
+toggle(Fire, "Auto Feed Fire", "AutoFuel")
+
+toggle(Fire, "Keep Fire Burning", "KeepFireBurning")
+
+button(Fire, "Upgrade Fire", tryUpgradeFire)
+
+button(Fire, "Teleport to Fire", teleportCamp)
+
+section(Fire, "INFORMATION")
+
+button(Fire, "Refresh Fire Status", function()
+    notify(getFireStatus())
+end)
+
+-- SETTINGS / ITEM DESTINATIONS
+
+section(Settings, "ITEM DESTINATION")
+
+local destinationButton
+
+local function refreshDestination()
+    if destinationButton then
+        destinationButton.Text =
+            "Item Destination : " .. S.Destination
+    end
+end
+
+destinationButton = button(Settings, "Item Destination : Player", function()
+    if S.Destination == "Player" then
+        S.Destination = "Fire"
+    elseif S.Destination == "Fire" then
+        S.Destination = "Grinder"
+    else
+        S.Destination = "Player"
+    end
+
+    refreshDestination()
+    notify("Destination set to " .. S.Destination)
+end)
+
+button(Settings, "Set Destination: Player", function()
+    S.Destination = "Player"
+    refreshDestination()
+    notify("Destination: Player")
+end)
+
+button(Settings, "Set Destination: Campfire", function()
+    if not getCampFire() then
+        notify("Campfire not found")
+        return
+    end
+
+    S.Destination = "Fire"
+    refreshDestination()
+    notify("Destination: Campfire")
+end)
+
+button(Settings, "Set Destination: Scrap Machine", function()
+    if not getGrinder() then
+        notify("Grinder not found")
+        return
+    end
+
+    S.Destination = "Grinder"
+    refreshDestination()
+    notify("Destination: Scrap Machine")
+end)
+
+section(Settings, "MOVEMENT SETTINGS")
+
+cycle(Settings, "Walk Speed", "WalkSpeed", 5, 16, 100)
+
+cycle(Settings, "Fly Speed", "FlySpeed", 10, 20, 150)
+
+cycle(Settings, "Field of View", "FOV", 10, 50, 120)
 
 -- MISC
 
@@ -974,9 +1352,7 @@ toggle(Misc, "Remove Sky", "RemoveSky", function(on)
         end
     else
         for _, sky in ipairs(removedSkies) do
-            if sky then
-                sky.Parent = Lighting
-            end
+            if sky then sky.Parent = Lighting end
         end
 
         table.clear(removedSkies)
@@ -990,7 +1366,11 @@ toggle(Misc, "Show Coordinates", "Coordinates")
 section(Local, "MOVEMENT")
 
 toggle(Local, "Fly", "Fly", function(on)
-    if on then startFly() else stopFly() end
+    if on then
+        startFly()
+    else
+        stopFly()
+    end
 end)
 
 toggle(Local, "Speed", "Speed", function(on)
@@ -1000,15 +1380,11 @@ toggle(Local, "Speed", "Speed", function(on)
     end
 end)
 
-cycle(Local, "Walk Speed", "WalkSpeed", 5, 16, 100)
-
-cycle(Local, "Fly Speed", "FlySpeed", 10, 20, 150)
-
-cycle(Local, "Field of View", "FOV", 10, 50, 120)
-
 button(Local, "Reset FOV", function()
     S.FOV = 70
-    workspace.CurrentCamera.FieldOfView = 70
+
+    local camera = workspace.CurrentCamera
+    if camera then camera.FieldOfView = 70 end
 end)
 
 toggle(Local, "Noclip", "Noclip", function(on)
@@ -1036,7 +1412,10 @@ button(Local, "STOP ALL", function()
     S.ItemESP = false
     S.RangeCircle = false
     S.AutoChop = false
+    S.TreeAura = false
     S.KillAura = false
+    S.AutoFuel = false
+    S.KeepFireBurning = false
     S.Fullbright = false
     S.RemoveFog = false
     S.RemoveSky = false
@@ -1130,14 +1509,16 @@ connections.heartbeat = RunService.Heartbeat:Connect(function()
             direction += h.MoveDirection
         end
 
-        direction += Vector3.new(0, vertical, 0)
+        direction += Vector3.new(0, getFlyVertical(), 0)
 
         flyVelocity.Velocity =
             direction.Magnitude > 0
             and direction.Unit * S.FlySpeed
             or Vector3.zero
 
-        flyGyro.CFrame = camera.CFrame
+        if camera then
+            flyGyro.CFrame = camera.CFrame
+        end
     end
 
     if S.RangeCircle then
@@ -1158,12 +1539,16 @@ end)
 
 connections.automation = task.spawn(function()
     while not stopped do
-        if S.AutoChop then
+        if S.AutoChop or S.TreeAura then
             pcall(chopTrees)
         end
 
         if S.KillAura then
             pcall(killAura)
+        end
+
+        if S.AutoFuel or S.KeepFireBurning then
+            pcall(autoFuel)
         end
 
         if S.TreeESP or S.ItemESP then
